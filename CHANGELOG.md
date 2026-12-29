@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Detect asymmetric four-value CSS and JSX margin, padding, inset and scroll-spacing shorthands; suggest logical block and inline values.
+
 - Detect and auto-fix physical classes in Angular single-class bindings (e.g. `[class.pl-2]` → `[class.ps-2]`).
 - Warn on physical background and object position classes (`bg-left`, `bg-right`, `bg-left-top`, `object-left`, `object-right`, etc.) without an `rtl:` counterpart.
 

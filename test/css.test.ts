@@ -63,3 +63,54 @@ describe("JSX inline styles", () => {
     assert.deepEqual(lintSource(`const pos = { left: 0, marginLeft: 2 };`, "a.ts"), []);
   });
 });
+
+describe("asymmetric physical shorthands", () => {
+  it("converts all five four-value shorthands in block/inline order", () => {
+    for (const prop of ["margin", "padding", "inset", "scroll-margin", "scroll-padding"]) {
+      const source = `.a { ${prop}: 8px 16px 8px 24px; }`;
+      const ds = lintSource(source, "a.css");
+      assert.equal(ds.length, 1, prop);
+      assert.equal(ds[0]!.rule, "css/physical-property");
+      assert.equal(fix(source, "a.css"), `.a { ${prop}-block: 8px; ${prop}-inline: 24px 16px; }`);
+    }
+  });
+
+  it("leaves symmetric and shorter forms alone", () => {
+    const source = ".a { margin: 8px; padding: 8px 16px; scroll-margin: 8px 16px 12px; inset: 0 auto 8px auto; }";
+    assert.deepEqual(lintSource(source, "a.css"), []);
+  });
+
+  it("keeps nested functions, important flags, spacing and offsets", () => {
+    const source = ".a { padding: calc(1px + 2px) var(--r, 8px) 0 12px !important; }";
+    const ds = lintSource(source, "a.css");
+    assert.equal(ds[0]!.column, source.indexOf("padding") + 1);
+    assert.equal(fix(source, "a.css"), ".a { padding-block: calc(1px + 2px) 0 !important; padding-inline: 12px var(--r, 8px) !important; }");
+  });
+
+  it("does not corrupt quoted text or remove comments when fixing", () => {
+    const quoted = '.a { content: " padding: 1px 2px 3px 4px"; }';
+    assert.deepEqual(lintSource(quoted, "a.css"), []);
+    const commented = ".a { margin: 1px /* outer */ 2px 3px 4px; }";
+    const ds = lintSource(commented, "a.css");
+    assert.equal(ds.length, 1);
+    assert.equal(ds[0]!.fix, undefined);
+  });
+
+  it("converts JSX literal values, including the first key", () => {
+    const source = '<div style={{padding: "8px 16px 8px 24px", scrollMargin: \'1px 2px 3px 4px\'}} />';
+    assert.ok(lintSource(source, "a.tsx").every((d) => d.rule === "style/physical-property"));
+    assert.equal(fix(source, "a.tsx"), '<div style={{paddingBlock: "8px", paddingInline: "24px 16px", scrollMarginBlock: \'1px 3px\', scrollMarginInline: \'4px 2px\'}} />');
+  });
+
+  it("reports without fixing when JSX already has a logical shorthand", () => {
+    const source = '<div style={{padding: "1px 2px 3px 4px", paddingBlock: "5px"}} />';
+    const ds = lintSource(source, "a.tsx");
+    assert.equal(ds.length, 1);
+    assert.equal(ds[0]!.fix, undefined);
+  });
+
+  it("skips dynamic, non-property and symmetric JSX values", () => {
+    const source = '<div style={{padding: getPadding(), margin: "1px 2px 3px 2px", content: "margin: \'1px 2px 3px 4px\'", other: { inset: "0 auto 0 0" }}} />';
+    assert.deepEqual(lintSource(source, "a.tsx"), []);
+  });
+});
