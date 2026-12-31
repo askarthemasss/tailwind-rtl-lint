@@ -98,8 +98,13 @@ This works with flat files (`messages/en.json`, `messages/ar.json`) and with nam
 | `locales/missing-key` | error | `ar: missing "checkout.cta" (en: "Pay now")` |
 | `locales/placeholder-mismatch` | error | `ar: "greeting" has placeholders [] but en has [name]` |
 | `locales/empty-value` | error | `he: "footer.legal" is empty` |
+| `locales/plural-categories` | warning | `ar: "items" is missing plural categories for count: zero, two, few, many` |
 | `locales/untranslated` | warning | `ar: "nav.settings" has no ar script, looks untranslated: "Settings"` |
 | `locales/extra-key` | warning | `ar: "old.banner" is not in en` |
+
+For each ICU `plural`, the checker requires `other` plus the cardinal categories that `Intl.PluralRules` selects for integers from 0 through 1000 in the target locale. This skips categories used only for larger numbers or fractions, such as French `many` at one million.
+
+Without an offset, an exact selector can cover a category only if a single integer in that range selects it. For example, `=1` covers Arabic `one`. Russian still needs `one` because it also applies to 21, 31 and other counts.
 
 For RTL locales (`ar`, `he`, `fa`, `ur`, `ps`, `ckb` and others), "untranslated" means the value has letters but none in an RTL script. That catches English copied into `ar.json`, which is the most common Arabic i18n bug. For other locales, it means the value is identical to the base. Placeholders are compared as sets across `{name}`, `{{name}}`, ICU `{count, plural, …}`, `%s`/`%1$d` and `:name`, so Arabic's six plural categories don't trigger false alarms. Brand names and other values that should stay as they are can be exempted with `--allow-same "common.brand" --allow-same "legal.*"`.
 

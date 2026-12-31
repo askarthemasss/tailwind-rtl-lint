@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Warn when an ICU plural in a translation is missing categories used by its locale (`locales/plural-categories`).
+
 ## 0.3.0
 
 - Config file: `rtl-lint.config.json` in the working directory, or a `"tailwind-rtl-lint"` key in `package.json`. CLI flags override it, and unknown keys or invalid values exit with status 2. (#25, @aliraza254)

@@ -33,6 +33,42 @@ describe("namespaced folders (en/common.json)", () => {
   });
 });
 
+describe("ICU plural categories", () => {
+  const warnings = checkLocales(dir("plurals"));
+  const selectors = summary("plural-selectors");
+  it("skips French million-only many but always requires other, even for Polish", () => {
+    assert.ok(!selectors.some((s) => s.includes(" fr:")));
+    assert.ok(selectors.includes('locales/plural-categories pl: "books" is missing plural categories for n: other'));
+  });
+  it("still requires Russian one for 21 and Latvian zero for 10 despite =1 and =0", () => {
+    assert.ok(selectors.includes('locales/plural-categories ru: "books" is missing plural categories for n: one'));
+    assert.ok(selectors.includes('locales/plural-categories lv: "books" is missing plural categories for n: zero'));
+  });
+  it("reports missing categories for the target locale, including regional tags", () => {
+    const items = warnings.filter((d) => d.message.includes('"items"'));
+    assert.deepEqual(items.map((d) => d.message), [
+      'ar: "items" is missing plural categories for count: zero, two, few, many',
+      'pl_PL: "items" is missing plural categories for count: few, many',
+    ]);
+    assert.ok(warnings.every((d) => d.rule === "locales/plural-categories" && d.severity === "warning" && !d.fix));
+    assert.ok(items.every((d) => d.line === 2));
+  });
+  it("checks each nested plural without borrowing selectors from another level", () => {
+    assert.deepEqual(warnings.filter((d) => d.message.includes('"nested"')).map((d) => d.message).sort(), [
+      'ar: "nested" is missing plural categories for a: zero, two, few, many',
+      'ar: "nested" is missing plural categories for b: one',
+    ]);
+  });
+  it("accepts exact matches and ignores quoted literals, select and selectordinal", () => {
+    assert.ok(!warnings.some((d) => /"exact"|"literal"/.test(d.message)));
+  });
+  it("keeps exact values separate from categories when the count is offset", () => {
+    assert.deepEqual(warnings.filter((d) => d.message.includes('"offset"')).map((d) => d.message), [
+      'ar: "offset" is missing plural categories for n: one',
+    ]);
+  });
+});
+
 describe("flat files (en.json)", () => {
   const found = summary("flat");
   it("flags values identical to the base in non-RTL locales", () => {
