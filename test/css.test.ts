@@ -143,6 +143,33 @@ describe("asymmetric physical shorthands", () => {
     assert.equal(ds[0]!.fix, undefined);
   });
 
+  it("keeps the upstream symmetric-side suppression while reporting a shorthand", () => {
+    const css = ".a { left: 0; right: 0; padding: 1px 2px 3px 4px; }";
+    const jsx = '<div style={{ left: 0, right: 0, padding: "1px 2px 3px 4px" }} />';
+    assert.equal(lintSource(css, "a.css").length, 1);
+    assert.equal(lintSource(jsx, "a.tsx").length, 1);
+    assert.equal(fix(css, "a.css"), ".a { left: 0; right: 0; padding-block: 1px 3px; padding-inline: 4px 2px; }");
+    assert.equal(fix(jsx, "a.tsx"), '<div style={{ left: 0, right: 0, paddingBlock: "1px 3px", paddingInline: "4px 2px" }} />');
+  });
+
+  it("does not rewrite declaration-like custom payloads or malformed functions", () => {
+    for (const source of [
+      ".a { --label: padding: 1px 2px 3px 4px; }",
+      ".a { --label: { padding: 1px 2px 3px 4px }; }",
+      ".a { padding: 1px 2px 3px calc(4px; }",
+    ]) assert.deepEqual(lintSource(source, "a.css"), []);
+    const source = ".a { --label: { padding: 1px 2px 3px 4px }; padding: 1px 2px 3px 4px; }";
+    assert.equal(fix(source, "a.css"), ".a { --label: { padding: 1px 2px 3px 4px }; padding-block: 1px 3px; padding-inline: 4px 2px; }");
+  });
+
+  it("also fixes quoted JSX keys and avoids introducing quoted duplicate keys", () => {
+    const source = "<div style={{'padding': '1px 2px 3px 4px'}}/>";
+    assert.equal(fix(source, "a.tsx"), "<div style={{'paddingBlock': '1px 3px', 'paddingInline': '4px 2px'}}/>");
+    const duplicate = "<div style={{'padding': '1px 2px 3px 4px', 'paddingInline': '5px'}}/>";
+    assert.equal(lintSource(duplicate, "a.tsx").length, 1);
+    assert.equal(lintSource(duplicate, "a.tsx")[0]!.fix, undefined);
+  });
+
   it("skips dynamic, non-property and symmetric JSX values", () => {
     const source = '<div style={{padding: getPadding(), margin: "1px 2px 3px 2px", content: "margin: \'1px 2px 3px 4px\'", other: { inset: "0 auto 0 0" }}} />';
     assert.deepEqual(lintSource(source, "a.tsx"), []);

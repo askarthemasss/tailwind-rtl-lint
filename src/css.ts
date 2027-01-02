@@ -47,8 +47,8 @@ const CSS_DECL = new RegExp(`(?<=[{;\\s])(${longestFirst(Object.keys(CSS_PROPERT
 const CSS_VALUE_DECL = new RegExp(`(?<=[{;\\s])(${Object.keys(VALUE_PROPERTIES).map(escape).join("|")})(\\s*:\\s*)(left|right)\\b`, "g");
 const CSS_DIRECTIONAL_VALUE_DECL = new RegExp(`(?<=[{;\\s])(${longestFirst(DIRECTIONAL_VALUE_PROPERTIES)})(\\s*:\\s*)([^;}]*)`, "g");
 const SHORTHAND_PROPERTIES = ["margin", "padding", "inset", "scroll-margin", "scroll-padding"];
-const CSS_SHORTHAND_DECL = new RegExp(`(?<=[{;\\s])(${longestFirst(SHORTHAND_PROPERTIES)})(\\s*:\\s*)([^;}]*)`, "gi");
-const JS_SHORTHAND_DECL = new RegExp(`^(\\s*)(${longestFirst(SHORTHAND_PROPERTIES.map(toCamel))})(\\s*:\\s*)(["'])([^"'\\\\\\r\\n]*)\\4\\s*$`);
+const CSS_SHORTHAND_DECL = new RegExp(`(?:^|(?<=[{;]))(\\s*)(${longestFirst(SHORTHAND_PROPERTIES)})(\\s*:\\s*)([^;}]*)`, "gi");
+const JS_SHORTHAND_DECL = new RegExp(`^(\\s*)(["']?)(${longestFirst(SHORTHAND_PROPERTIES.map(toCamel))})\\2(\\s*:\\s*)(["'])([^"'\\\\\\r\\n]*)\\5\\s*$`);
 const PHYSICAL_SIDE_KEYWORD = /(?<![-\w])(left|right)(?![-\w])/i;
 const HAS_RTL_OVERRIDE = /:dir\(\s*rtl\s*\)|\[\s*dir\s*=\s*["']?rtl["']?(?:\s+i)?\s*\]/i;
 const JS_DECL = new RegExp(`(?<=[{,\\s])(${longestFirst(Object.keys(JS_PROPERTIES))})(\\s*:)`, "g");
@@ -86,12 +86,60 @@ function topLevelParts(text: string, separator: "space" | "comma"): { value: str
   return parts;
 }
 
+/** Mask nested tokens and custom-property payloads for declaration discovery only. */
+function shorthandScanText(text: string): string {
+  const chars = text.split("");
+  const mask = (start: number, end: number) => {
+    for (let i = start; i < end; i++) if (chars[i] !== "\n") chars[i] = " ";
+  };
+  const closer: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+  // CSS functions and bracketed components can contain literal declaration separators.
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "(" && text[i] !== "[") continue;
+    const stack = [closer[text[i]!]!];
+    let end = i + 1;
+    for (; end < text.length && stack.length; end++) {
+      const ch = text[end]!;
+      if (ch in closer) stack.push(closer[ch]!);
+      else if (ch === stack.at(-1)) stack.pop();
+    }
+    // Conservatively mask the remainder if the group is incomplete.
+    mask(i + 1, end);
+    i = end - 1;
+  }
+  const code = chars.join("");
+  const custom = /(?:^|(?<=[{;]))\s*--[^\s:;{}]+\s*:/g;
+  for (let m = custom.exec(code); m; m = custom.exec(code)) {
+    const start = m.index + m[0].length;
+    let depth = 0;
+    let end = start;
+    for (; end < code.length; end++) {
+      const ch = code[end]!;
+      if (ch === "{") depth++;
+      else if (ch === "}" && depth > 0) depth--;
+      else if (depth === 0 && (ch === ";" || ch === "}")) break;
+    }
+    mask(start, end);
+    custom.lastIndex = end;
+  }
+  return chars.join("");
+}
+
 /** CSS four-value shorthands are top, right, bottom, left. */
 function asymmetricShorthand(value: string): { block: string; inline: string; important: string } | undefined {
   const important = value.match(/\s*!\s*important\s*$/i);
   const raw = (important ? value.slice(0, important.index) : value).trim();
   // Don't try to rewrite escaped, string-valued or incomplete CSS.
   if (/["'\\{};]/.test(raw)) return;
+  // Incomplete or mismatched functions are unsafe to auto-fix.
+  const open: string[] = [];
+  for (const ch of raw) {
+    if (ch === "(" || ch === "[") open.push(ch);
+    else if (ch === ")" || ch === "]") {
+      if (open.pop() !== (ch === ")" ? "(" : "[")) return;
+    }
+  }
+  if (open.length) return;
   const parts = topLevelParts(raw, "space").map((part) => part.value);
   if (parts.length !== 4) return;
   const [top, right, bottom, left] = parts as [string, string, string, string];
@@ -184,10 +232,11 @@ export function checkCss(text: string, region: Region): RawDiagnostic[] {
   }
   // Mask strings too so declarations inside e.g. content: "..." aren't reported.
   const unquotedCode = code.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, (str) => str.replace(/[^\n]/g, " "));
-  for (const m of unquotedCode.matchAll(CSS_SHORTHAND_DECL)) {
-    const [, prop, spacing] = m;
-    const offset = region.start + m.index;
-    const valueStart = m.index + prop!.length + spacing!.length;
+  for (const m of shorthandScanText(unquotedCode).matchAll(CSS_SHORTHAND_DECL)) {
+    const [, leading, prop, spacing] = m;
+    const start = m.index + leading!.length;
+    const offset = region.start + start;
+    const valueStart = start + prop!.length + spacing!.length;
     const valueEnd = m.index + m[0].length;
     const value = code.slice(valueStart, valueEnd);
     const values = asymmetricShorthand(value);
@@ -195,7 +244,7 @@ export function checkCss(text: string, region: Region): RawDiagnostic[] {
     const property = prop!.toLowerCase();
     const replacement = `${property}-block${spacing}${values.block}${values.important}; ${property}-inline${spacing}${values.inline}${values.important}`;
     // Don't remove or reorder comments from the original declaration.
-    const hasComments = slice.slice(m.index, valueEnd).includes("/*");
+    const hasComments = slice.slice(start, valueEnd).includes("/*");
     out.push({
       offset,
       rule: "css/physical-property",
@@ -257,12 +306,12 @@ export function checkInlineStyle(text: string, region: Region): RawDiagnostic[] 
   for (const part of properties) {
     const m = JS_SHORTHAND_DECL.exec(part.value);
     if (!m) continue;
-    const [, leading, prop, spacing, quote, value] = m;
+    const [, leading, keyQuote, prop, spacing, quote, value] = m;
     const values = asymmetricShorthand(value!);
     if (!values || values.important) continue;
     const offset = region.start + part.start + leading!.length;
     const block = `${prop}Block`, inline = `${prop}Inline`;
-    const replacement = `${block}${spacing}${quote}${values.block}${quote}, ${inline}${spacing}${quote}${values.inline}${quote}`;
+    const replacement = `${keyQuote}${block}${keyQuote}${spacing}${quote}${values.block}${quote}, ${keyQuote}${inline}${keyQuote}${spacing}${quote}${values.inline}${quote}`;
     // Avoid introducing duplicate keys when logical shorthands are already present.
     const duplicate = properties.some(({ value }) => new RegExp(`^\\s*["']?(?:${block}|${inline})["']?\\s*:`).test(value));
     out.push({
