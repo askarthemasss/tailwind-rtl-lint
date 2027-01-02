@@ -75,6 +75,62 @@ export function placeholders(value: string): string[] {
   return [...found].sort();
 }
 
+const PLURAL_ORDER = ["zero", "one", "two", "few", "many", "other"] as const;
+type PluralCategory = { name: string; exact?: string };
+
+function pluralCategories(locale: string): PluralCategory[] {
+  // A directory name need not be a locale. Never fall back to the host language.
+  try {
+    const [tag] = Intl.PluralRules.supportedLocalesOf(locale.replaceAll("_", "-"));
+    if (!tag) return [];
+    const rules = new Intl.PluralRules(tag);
+    // ICU always requires a named "other". Keep an exact selector only until a second integer matches.
+    const exact = new Map<string, string | undefined>([["other", undefined]]);
+    for (let n = 0; n <= 1000; n++) {
+      const category = rules.select(n);
+      exact.set(category, exact.has(category) ? undefined : `=${n}`);
+    }
+    return PLURAL_ORDER.filter((name) => exact.has(name)).map((name) => ({ name, exact: exact.get(name) }));
+  } catch (err) {
+    if (err instanceof RangeError) return [];
+    throw err;
+  }
+}
+
+/** Collect only the text before each direct child brace, so nested choices stay independent. */
+function* missingPlurals(value: string, categories: PluralCategory[]) {
+  if (!categories.length) return;
+  const stack: { start: number; labels: string[] }[] = [];
+  // ICU escapes apostrophes as '' and quotes syntax such as '{...}'.
+  for (const { 0: token, index } of value.matchAll(/''|'[{}#](?:[^']|'')*'?|[{}]/g)) {
+    if (token === "{") {
+      const parent = stack.at(-1);
+      if (parent) parent.labels.push(value.slice(parent.start, index).trim());
+      stack.push({ start: index + 1, labels: [] });
+    } else if (token === "}") {
+      const block = stack.pop();
+      if (!block) continue;
+      const parent = stack.at(-1);
+      if (parent) parent.start = index + 1;
+      const { labels, start } = block;
+      if (!labels.length || value.slice(start, index).trim()) continue;
+      const header = /^([\w.-]+)\s*,\s*plural\s*,\s*(?:offset:\s*(\d+)\s*)?(\S+)$/.exec(labels[0]!);
+      if (!header) continue;
+      const [, name, offset, first] = header;
+      labels[0] = first!;
+      if (!labels.every((s) => /^(zero|one|two|few|many|other|=\d+)$/.test(s))) continue;
+      const forms = new Set(labels);
+      const missing: string[] = [];
+      for (const category of categories) {
+        if (forms.has(category.name)) continue;
+        if ((!offset || offset === "0") && category.exact && forms.has(category.exact)) continue;
+        missing.push(category.name);
+      }
+      if (missing.length) yield { name, missing };
+    }
+  }
+}
+
 const isRtl = (locale: string) => RTL_LANGUAGES.includes(locale.toLowerCase().split(/[-_]/)[0]!);
 const globToRegex = (glob: string) => new RegExp(`^${glob.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
 
@@ -90,6 +146,7 @@ export function checkLocales(dir: string, opts: LocaleOptions = {}, cwd = proces
 
   for (const [locale, entries] of locales) {
     if (locale === baseName) continue;
+    let categories: PluralCategory[] | undefined;
     const fallback = [...entries.values()][0] ?? { file: baseFile, line: 1 };
     for (const [key, b] of base) {
       const t = entries.get(key);
@@ -105,6 +162,12 @@ export function checkLocales(dir: string, opts: LocaleOptions = {}, cwd = proces
       const tp = placeholders(t.value).join(", ");
       if (bp !== tp) {
         out.push({ ...at(t), rule: "locales/placeholder-mismatch", severity: "error", message: `${locale}: "${key}" has placeholders [${tp}] but ${baseName} has [${bp}]` });
+      }
+      if (t.value.includes("plural")) {
+        categories ??= pluralCategories(locale);
+        for (const { name, missing } of missingPlurals(t.value, categories)) {
+          out.push({ ...at(t), rule: "locales/plural-categories", severity: "warning", message: `${locale}: "${key}" is missing plural categories for ${name}: ${missing.join(", ")}` });
+        }
       }
       if (allowSame.some((re) => re.test(key)) || !LETTER.test(t.value.replace(/\{[^}]*\}|%\w|:\w+/g, ""))) continue;
       if (isRtl(locale) && !RTL_SCRIPT.test(t.value)) {
